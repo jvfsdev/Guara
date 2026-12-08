@@ -30,6 +30,9 @@ CHUNK = 1280  # 80 ms — tamanho que o openWakeWord espera
 # outra carga o deixa para trás. A fila guarda no máximo ~2 s e, cheia, joga
 # fora o áudio MAIS VELHO: melhor perder o passado que acordar 8 s atrasado.
 FILA_MAX = 25
+# Estado em state/flags.json que o painel e o Telegram ligam para soltar o
+# microfone (friday/flags.py).
+MUDO = "microfone_desligado"
 
 
 BEEP_FILE = ROOT / "state" / "wake_beep.wav"
@@ -161,11 +164,7 @@ class VoiceLoop:
             except RuntimeError:        # loop já fechado (desligando)
                 pass
 
-        stream = sd.RawInputStream(
-            samplerate=RATE, blocksize=CHUNK, dtype="int16", channels=1,
-            device=self.input_device, callback=on_audio,
-        )
-        from . import tts
+        from . import flags, tts
 
         await tts.warmup()  # paga import e handshake antes da 1a conversa
         log.info("ouvindo a sala (palavra de ativação: %s, limiar %.2f, %d quadro(s) seguidos, ganho %gx)",
@@ -177,56 +176,84 @@ class VoiceLoop:
         ultimo_registro = 0.0
         corrida = 0
         ultimo_aviso_atraso = time.monotonic()
-        with stream:
-            self._set("idle")
-            while True:
-                chunk = await queue.get()
-                if perdidos[0] and time.monotonic() - ultimo_aviso_atraso > 60:
-                    log.warning("escuta atrasada: %d blocos de áudio (%.1f s) descartados — CPU no limite",
-                                perdidos[0], perdidos[0] * CHUNK / RATE)
-                    perdidos[0], ultimo_aviso_atraso = 0, time.monotonic()
-                dados = np.frombuffer(chunk, dtype=np.int16)
-                rms = float(np.sqrt(np.mean(dados.astype(np.float64) ** 2)))
-                piso_ruido = rms if piso_ruido == 0 else 0.97 * piso_ruido + 0.03 * rms
-                if self.ganho_mic != 1:
-                    dados = np.clip(dados.astype(np.float32) * self.ganho_mic, -32767, 32767).astype(np.int16)
-                anteriores.append(dados)
-                scores = wake.predict(dados)
-                nota = float(scores.get(chave, 0))
-                if nota >= NOTA_MINIMA and time.monotonic() - ultimo_registro > 2.0:
-                    ultimo_registro = time.monotonic()
-                    asyncio.get_running_loop().run_in_executor(
-                        None, _registrar, np.concatenate(list(anteriores)), nota,
-                        nota >= self.wake_threshold)
-                corrida = corrida + 1 if nota >= self.wake_threshold else 0
-                if corrida < self.wake_seguidos:
-                    continue
-                corrida = 0
+        tz = self.config.timezone
 
-                wake.reset()
-                self._set("listening", "Ouvindo…")
-                await self._beep()
-                # fala = bem acima do ruído ambiente medido agora há pouco
-                limiar = max(400.0, piso_ruido * 1.7)
-                utterance = await self._record_utterance(queue, np, limiar)
-                if utterance is None:
-                    self._set("idle")
-                    continue
+        def mudo() -> bool:
+            return flags.ativo(MUDO, tz)
 
-                self._set("thinking", "Processando…")
-                try:
-                    answer = await self.brain.ask(
-                        "[O chefe falou com você pelo microfone da sala — responda "
-                        "curto, vai virar fala.]",
-                        media=[(utterance, "audio/wav")],
-                    )
-                    self._set("speaking", answer)
-                    await self._speak(answer)
-                except Exception:
-                    log.exception("interação por voz falhou")
-                self._drain(queue)  # descarta o que o mic pegou da própria fala
-                perdidos[0] = 0     # enquanto ele pensava e falava, perder áudio é esperado
+        while True:
+            # Microfone desligado pelo painel ou pelo Telegram: o dispositivo
+            # fica fechado de verdade — nada é captado, nem para a palavra de
+            # ativação — até alguém religar.
+            if mudo():
+                log.info("microfone desligado — escuta parada até religarem")
+                while mudo():
+                    await asyncio.sleep(2)
+                log.info("microfone religado")
+            stream = sd.RawInputStream(
+                samplerate=RATE, blocksize=CHUNK, dtype="int16", channels=1,
+                device=self.input_device, callback=on_audio,
+            )
+            with stream:
                 self._set("idle")
+                proxima_checagem = time.monotonic() + 2
+                while True:
+                    chunk = await queue.get()
+                    if time.monotonic() >= proxima_checagem:
+                        proxima_checagem = time.monotonic() + 2
+                        if mudo():
+                            break
+                    if perdidos[0] and time.monotonic() - ultimo_aviso_atraso > 60:
+                        log.warning("escuta atrasada: %d blocos de áudio (%.1f s) descartados — CPU no limite",
+                                    perdidos[0], perdidos[0] * CHUNK / RATE)
+                        perdidos[0], ultimo_aviso_atraso = 0, time.monotonic()
+                    dados = np.frombuffer(chunk, dtype=np.int16)
+                    rms = float(np.sqrt(np.mean(dados.astype(np.float64) ** 2)))
+                    piso_ruido = rms if piso_ruido == 0 else 0.97 * piso_ruido + 0.03 * rms
+                    if self.ganho_mic != 1:
+                        dados = np.clip(dados.astype(np.float32) * self.ganho_mic, -32767, 32767).astype(np.int16)
+                    anteriores.append(dados)
+                    scores = wake.predict(dados)
+                    nota = float(scores.get(chave, 0))
+                    if nota >= NOTA_MINIMA and time.monotonic() - ultimo_registro > 2.0:
+                        ultimo_registro = time.monotonic()
+                        asyncio.get_running_loop().run_in_executor(
+                            None, _registrar, np.concatenate(list(anteriores)), nota,
+                            nota >= self.wake_threshold)
+                    corrida = corrida + 1 if nota >= self.wake_threshold else 0
+                    if corrida < self.wake_seguidos:
+                        continue
+                    corrida = 0
+
+                    wake.reset()
+                    self._set("listening", "Ouvindo…")
+                    await self._beep()
+                    # fala = bem acima do ruído ambiente medido agora há pouco
+                    limiar = max(400.0, piso_ruido * 1.7)
+                    utterance = await self._record_utterance(queue, np, limiar)
+                    if utterance is None:
+                        self._set("idle")
+                        continue
+
+                    self._set("thinking", "Processando…")
+                    try:
+                        answer = await self.brain.ask(
+                            "[O chefe falou com você pelo microfone da sala — responda "
+                            "curto, vai virar fala.]",
+                            media=[(utterance, "audio/wav")],
+                        )
+                        self._set("speaking", answer)
+                        await self._speak(answer)
+                    except Exception:
+                        log.exception("interação por voz falhou")
+                    self._drain(queue)  # descarta o que o mic pegou da própria fala
+                    perdidos[0] = 0     # enquanto ele pensava e falava, perder áudio é esperado
+                    self._set("idle")
+            # saiu porque desligaram o microfone: recomeça do zero ao religar
+            self._drain(queue)
+            wake.reset()
+            anteriores.clear()
+            corrida, piso_ruido, perdidos[0] = 0, 0.0, 0
 
     async def _record_utterance(self, queue, np, limiar: float) -> bytes | None:
         frames: list[bytes] = []

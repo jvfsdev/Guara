@@ -7,6 +7,7 @@ from . import Tool, ToolContext
 
 ESTADOS = {
     "nao_perturbe": "não liga nem manda alerta que fura o silêncio; só mensagem no Telegram",
+    "microfone_desligado": "solta o microfone da sala: não escuta nada, nem o 'Ô, Guará', até religarem",
 }
 
 
@@ -20,6 +21,8 @@ async def _ligar(ctx: ToolContext, estado: str, minutos: int = 0, motivo: str = 
 
 async def _desligar(ctx: ToolContext, estado: str) -> str:
     if flags.desativar(estado):
+        if estado == "microfone_desligado":
+            return "Microfone religado — em uns segundos volto a ouvir a sala."
         return f"Modo '{estado}' desligado. Volto a te alcançar normalmente."
     return f"O modo '{estado}' já estava desligado."
 
@@ -42,13 +45,15 @@ LIGAR_TOOL = Tool(
         "description": (
             "Liga um modo temporário quando o chefe avisa que vai ficar indisponível "
             "(reunião, encontro, cinema, dormindo). 'nao_perturbe': " + ESTADOS["nao_perturbe"] +
-            ". Sempre estime uma duração pelo que ele disse — modo esquecido ligado é pior "
+            ". 'microfone_desligado': " + ESTADOS["microfone_desligado"] +
+            " — use quando o chefe pedir privacidade na sala; por voz não dá para religar, "
+            "só pelo Telegram ou pelo painel. Sempre estime uma duração pelo que ele disse — modo esquecido ligado é pior "
             "que modo nenhum."
         ),
         "parameters": {
             "type": "OBJECT",
             "properties": {
-                "estado": {"type": "STRING", "description": "nao_perturbe"},
+                "estado": {"type": "STRING", "description": "nao_perturbe ou microfone_desligado"},
                 "minutos": {"type": "INTEGER", "description": "Duração; 0 = até mandarem desligar."},
                 "motivo": {"type": "STRING", "description": "Ex.: 'reunião com o cliente'."},
             },
@@ -64,7 +69,7 @@ DESLIGAR_TOOL = Tool(
         "description": "Desliga um modo temporário (ex.: quando o chefe diz que a reunião acabou).",
         "parameters": {
             "type": "OBJECT",
-            "properties": {"estado": {"type": "STRING", "description": "nao_perturbe"}},
+            "properties": {"estado": {"type": "STRING", "description": "nao_perturbe ou microfone_desligado"}},
             "required": ["estado"],
         },
     },

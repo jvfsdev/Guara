@@ -21,6 +21,7 @@ from pathlib import Path
 
 from aiohttp import web
 
+from .. import flags
 from ..config import ROOT
 from . import arquivos, integracoes
 from .contas import Contas, nome_ok
@@ -32,6 +33,10 @@ log = logging.getLogger("guara.painel")
 
 RAIZ = Path(os.environ.get("GUARA_RAIZ") or ROOT)
 ENV, CONFIG, ESTADO = RAIZ / ".env", RAIZ / "config.yaml", RAIZ / "state"
+# Os estados que o Guará consulta (microfone desligado, não perturbe) moram
+# na mesma pasta state/ que ele lê — inclusive quando GUARA_RAIZ aponta outra.
+flags.ARQUIVO = ESTADO / "flags.json"
+MUDO = "microfone_desligado"        # o mesmo nome que friday/voice.py consulta
 PORTA = int(os.environ.get("GUARA_PAINEL_PORTA", "8080"))
 FONTES = Path(os.environ.get("FRIDAY_FONTES") or "/usr/share/fonts/opentype/inter")
 LIVRES = {"/entrar", "/primeiro-acesso"}
@@ -164,10 +169,33 @@ async def inicio(request):
         titulo, sub = "Vamos começar.", "Preencha os dois itens laranja. O resto pode ficar para depois."
     else:
         titulo, sub = "Parado.", f"O Guará não está rodando (estado: {estado}). Tente reiniciar."
+    mudo = flags.ativo(MUDO)
+    if mudo:
+        microfone = ('<div class="aviso ruim"><b>Microfone desligado.</b> Ele não está ouvindo a sala, '
+                     'nem o “Ô, Guará”. Telegram e avisos seguem normais.</div>')
+        botao_mic = '<button>Ligar o microfone</button>'
+    else:
+        microfone = ""
+        botao_mic = '<button class="leve">Desligar o microfone</button>'
     corpo = (f'<p class="rotulo">{"● online" if no_ar else "○ offline"}</p><h1>{titulo}</h1><p class="sub">{e(sub)}</p>'
-             + "".join(linhas)
-             + '<div class="botoes"><form method="post" action="/reiniciar"><button class="leve">Reiniciar o Guará</button></form></div>')
+             + microfone + "".join(linhas)
+             + '<div class="botoes">'
+             f'<form method="post" action="/microfone"><input type="hidden" name="ligar" value="{1 if mudo else 0}">{botao_mic}</form>'
+             '<form method="post" action="/reiniciar"><button class="leve">Reiniciar o Guará</button></form></div>')
     return tela(request, "Início", corpo)
+
+
+async def microfone(request):
+    """Liga/desliga o microfone da sala. O Guará confere o estado a cada ~2 s e
+    fecha o dispositivo de verdade; não precisa reiniciar. O formulário diz o
+    que quer (ligar=1/0) em vez de alternar: dois cliques seguidos ou um F5
+    não desfazem o que a pessoa pediu."""
+    dados = await request.post()
+    if dados.get("ligar") == "1":
+        flags.desativar(MUDO)
+    else:
+        flags.ativar(MUDO, None, "pelo painel", "America/Sao_Paulo")
+    raise web.HTTPSeeOther("/")
 
 
 async def reiniciar(request):
@@ -546,6 +574,7 @@ def criar_app() -> web.Application:
         web.post("/sair", sair),
         web.get("/", inicio),
         web.post("/reiniciar", reiniciar),
+        web.post("/microfone", microfone),
         web.route("*", "/c/{id}", integracao),
         web.post("/c/{id}/testar", testar),
         web.post("/c/telegram/id", telegram_id),

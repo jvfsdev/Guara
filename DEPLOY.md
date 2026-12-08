@@ -72,6 +72,12 @@ Cada item tem um guia em passos e um botão **Testar**, que fala com o serviço
 de verdade. Ao salvar, aparece a faixa "Reinicie o Guará" — um toque e ele
 volta em ~30 s. Esqueceu a senha? Apague `state/painel.json` e crie outra.
 
+O botão **Desligar o microfone** solta o microfone da sala na hora, sem
+reiniciar: ele para de captar, inclusive o "Ô, Guará", e o rodapé do rosto
+mostra "MICROFONE DESLIGADO". Fica assim até alguém religar (o estado mora em
+`state/flags.json` e sobrevive a reinício). Pelo Telegram também vale:
+"desliga o microfone" / "liga o microfone".
+
 As seções abaixo continuam valendo para quem prefere o terminal.
 
 ## 4. Manutenção do dia a dia

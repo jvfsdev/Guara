@@ -34,7 +34,7 @@ from datetime import datetime
 from pathlib import Path
 from zoneinfo import ZoneInfo
 
-from . import face_state
+from . import face_state, flags
 from .config import load_config
 from .notifier import Notifier
 
@@ -106,8 +106,8 @@ class Face:
         if tamanho:
             self.screen = pygame.display.set_mode(tamanho)
         else:
-            flags = 0 if window else pygame.FULLSCREEN
-            self.screen = pygame.display.set_mode((1366, 768) if window else (0, 0), flags)
+            modo_tela = 0 if window else pygame.FULLSCREEN
+            self.screen = pygame.display.set_mode((1366, 768) if window else (0, 0), modo_tela)
         pygame.mouse.set_visible(window)
         self.w, self.h = self.screen.get_size()
         self.m = int(self.h * 0.075)
@@ -225,8 +225,10 @@ class Face:
         # rodapé: linha e status; monitor em alerta vira bloco laranja
         yb = h - m - int(h * .05)
         pg.draw.rect(self.screen, TINTA, (m, yb, w - 2 * m, 3))
-        on = self.texto("mono", int(h * .024), "ONLINE", TINTA)
-        pg.draw.circle(self.screen, TINTA, (m + 6, yb + int(h * .025) + on.get_height() // 2), 6)
+        mudo = hud.get("_mudo")
+        on = self.texto("mono", int(h * .024), "ONLINE · MICROFONE DESLIGADO" if mudo else "ONLINE", TINTA)
+        # bolinha cheia = ouvindo a sala; vazada = microfone solto
+        pg.draw.circle(self.screen, TINTA, (m + 6, yb + int(h * .025) + on.get_height() // 2), 6, 2 if mudo else 0)
         self.screen.blit(on, (m + 20, yb + int(h * .025)))
         mon = hud.get("monitores", "monitores ok")
         if mon.startswith("⚠"):
@@ -356,6 +358,7 @@ class Face:
     def run(self):
         pg = self.pg
         demo_i, demo_t = 0, time.monotonic()
+        mudo, mudo_lido = False, 0.0
         while True:
             for event in pg.event.get():
                 if event.type == pg.QUIT:
@@ -367,6 +370,10 @@ class Face:
                 face_state.publish(*DEMO_CICLO[demo_i])
                 demo_t = time.monotonic()
             dados = face_state.read()
+            if time.monotonic() - mudo_lido > 2:       # arquivo minúsculo, mas não 8x por segundo
+                mudo, mudo_lido = flags.ativo("microfone_desligado", self.config.timezone), time.monotonic()
+            if mudo:
+                dados["hud"] = {**dados.get("hud", {}), "_mudo": True}
             if self.demo:
                 dados["hud"] = {**DEMO_HUD, **dados.get("hud", {})}
             fps, desenhou = self.quadro(dados, time.monotonic())
